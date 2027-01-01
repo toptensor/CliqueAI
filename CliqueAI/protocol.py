@@ -1,9 +1,11 @@
 import typing
 
 import bittensor as bt
+from CliqueAI.graph.codec import GraphCodec
 from pydantic import Field
 
-MAX_SEALED_CHARS = 62_019
+MAX_GRAPH_NODES = 10_000
+MAX_SEALED_CHARS = GraphCodec().encoded_length_for_n(MAX_GRAPH_NODES)
 
 
 class MaximumCliqueOfLambdaGraph(bt.Synapse):

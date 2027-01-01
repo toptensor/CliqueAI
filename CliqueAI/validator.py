@@ -1,16 +1,20 @@
 import asyncio
-import copy
 import random
 import time
 import traceback
-from collections import defaultdict
 
 import aiohttp
 import bittensor as bt
 from CliqueAI.chain.snapshot import Snapshot
 from CliqueAI.commit_reveal import seal
 from CliqueAI.graph.client import get_graph
-from CliqueAI.graph.codec import GraphCodec
+from CliqueAI.graph.matrix import (
+    adjacency_list_from_array,
+    array_from_adjacency_list,
+    decode_array,
+    encode_array,
+    relabel,
+)
 from CliqueAI.protocol import MaximumCliqueSealedGraph
 from CliqueAI.scoring.clique_scoring import CliqueScoreCalculator
 from CliqueAI.selection.miner_selector import MinerSelector
@@ -24,6 +28,10 @@ from common.base import cliqueai_version
 from common.base.utils.process import run_and_exit
 from common.base.validator import BaseValidatorNeuron
 from common.base.wandb_logging.model import WandbRunLogData
+
+# W&B drops log entries above about 10 MB.
+MAX_LOGGED_ADJACENCY_LIST_NODES = 1_000
+MAX_LOGGED_SEALED_CHARS = 4_000_000
 
 
 class Validator(BaseValidatorNeuron):
@@ -104,7 +112,6 @@ class Validator(BaseValidatorNeuron):
         problem_selector = ProblemSelector(
             miner_selector=miner_selector,
         )
-        graph_codec = GraphCodec()
 
         # Problem Selection
         problem = problem_selector.select_problem()
@@ -115,6 +122,7 @@ class Validator(BaseValidatorNeuron):
                 netuid=self.config.netuid,
                 label=problem.label,
                 time_limit=time_limit,
+                validator_version=cliqueai_version,
                 number_of_nodes_min=problem.vertex_range.min,
                 number_of_nodes_max=problem.vertex_range.max,
                 number_of_edges_min=problem.edge_range.min,
@@ -124,6 +132,7 @@ class Validator(BaseValidatorNeuron):
             bt.logging.error(f"Error fetching graph: {e}")
             await asyncio.sleep(30)
             return
+
         bt.logging.info(f"Selected problem: {problem}, Time limit: {time_limit}")
 
         try:
@@ -135,37 +144,21 @@ class Validator(BaseValidatorNeuron):
                 <= problem.vertex_range.max
             ):
                 raise ValueError(f"invalid node count: {graph.number_of_nodes}")
-            if len(graph.adjacency_list) != graph.number_of_nodes:
-                raise ValueError("adjacency list length does not match node count")
-            if any(
-                type(neighbor) is not int
-                or neighbor < 0
-                or neighbor >= graph.number_of_nodes
-                or neighbor == node
-                for node, neighbors in enumerate(graph.adjacency_list)
-                for neighbor in neighbors
-            ):
-                raise ValueError("adjacency list contains an invalid neighbor")
+            if graph.encoded_matrix:
+                adjacency_matrix = decode_array(graph.encoded_matrix)
+            else:
+                adjacency_matrix = array_from_adjacency_list(graph.adjacency_list)
+            if len(adjacency_matrix) != graph.number_of_nodes:
+                raise ValueError("graph size does not match node count")
 
             # Shuffle the graph
-            old_vertices = list(range(graph.number_of_nodes))
-            new_vertices = copy.deepcopy(old_vertices)
+            new_vertices = list(range(graph.number_of_nodes))
             random.shuffle(new_vertices)
-            vertex_map = dict(zip(old_vertices, new_vertices))
-            bt.logging.debug(f"Vertex mapping (old -> new): {vertex_map}")
-
-            new_adjacency_list = [[] for _ in range(graph.number_of_nodes)]
-            for u in range(graph.number_of_nodes):
-                new_u = vertex_map[u]
-                mapped_neighbors = [vertex_map[v] for v in graph.adjacency_list[u]]
-                new_adjacency_list[new_u] = sorted(mapped_neighbors)
-            graph.adjacency_list = new_adjacency_list
+            bt.logging.debug(f"New vertex of each old vertex: {new_vertices}")
+            adjacency_matrix = relabel(adjacency_matrix, new_vertices)
 
             # Encode the graph
-            adj_matrix = graph_codec.list_to_matrix(
-                graph.adjacency_list, graph.number_of_nodes
-            )
-            encoded_matrix = graph_codec.encode_matrix(adj_matrix)
+            encoded_matrix = encode_array(adjacency_matrix)
         except (KeyError, TypeError, ValueError) as error:
             bt.logging.error(f"Invalid graph challenge: {error}")
             await asyncio.sleep(30)
@@ -199,7 +192,7 @@ class Validator(BaseValidatorNeuron):
 
         # Score the responses.
         clique_score_calculator = CliqueScoreCalculator(
-            graph=graph,
+            adjacency_matrix=adjacency_matrix,
             difficulty=problem.difficulty,
             responses=responses,
         )
@@ -238,10 +231,18 @@ class Validator(BaseValidatorNeuron):
                     time_limit=time_limit,
                     difficulty=problem.difficulty,
                     number_of_nodes=graph.number_of_nodes,
-                    adjacency_list=graph.adjacency_list,
+                    adjacency_list=(
+                        adjacency_list_from_array(adjacency_matrix)
+                        if graph.number_of_nodes <= MAX_LOGGED_ADJACENCY_LIST_NODES
+                        else []
+                    ),
                     encoded_matrix=encoded_matrix,
                     challenge_digest=sealed.digest,
-                    challenge_sealed_matrix=sealed.payload,
+                    challenge_sealed_matrix=(
+                        sealed.payload
+                        if len(sealed.payload) <= MAX_LOGGED_SEALED_CHARS
+                        else ""
+                    ),
                     challenge_key=sealed.key,
                     miner_uids=selected_uids,
                     miner_hotkeys=selected_miner_hotkeys,
