@@ -8,15 +8,7 @@ from common.base.consts import LAMBDA_URL
 
 
 async def get_graph(
-    wallet: bt.Wallet,
-    netuid: int,
-    time_limit: float,
-    validator_version: str | None = None,
-    label: str | None = None,
-    number_of_nodes_min: int | None = None,
-    number_of_nodes_max: int | None = None,
-    number_of_edges_min: int | None = None,
-    number_of_edges_max: int | None = None,
+    wallet: bt.Wallet, netuid: int, validator_version: str
 ) -> LambdaGraph:
     """
     This function is called by the validator to get a graph.
@@ -31,12 +23,6 @@ async def get_graph(
         uuid=str(uuid.uuid4()),
         netuid=netuid,
         validator_version=validator_version,
-        label=label,
-        time_limit=time_limit,
-        number_of_nodes_min=number_of_nodes_min,
-        number_of_nodes_max=number_of_nodes_max,
-        number_of_edges_min=number_of_edges_min,
-        number_of_edges_max=number_of_edges_max,
     )
     signature = wallet.hotkey.sign(payload.model_dump_json()).hex()
     body = ValidatorGraphRequest(

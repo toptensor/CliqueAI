@@ -15,10 +15,9 @@ from CliqueAI.graph.matrix import (
     encode_array,
     relabel,
 )
-from CliqueAI.protocol import MaximumCliqueSealedGraph
+from CliqueAI.protocol import MAX_GRAPH_NODES, MaximumCliqueSealedGraph
 from CliqueAI.scoring.clique_scoring import CliqueScoreCalculator
 from CliqueAI.selection.miner_selector import MinerSelector
-from CliqueAI.selection.problem_selector import ProblemSelector
 from CliqueAI.transport.axon_requester import AxonRequester
 from CliqueAI.transport.challenge_dispatcher import (
     dispatch_challenge,
@@ -109,40 +108,28 @@ class Validator(BaseValidatorNeuron):
             current_block=self.block,
             snapshot=self.snapshot,
         )
-        problem_selector = ProblemSelector(
-            miner_selector=miner_selector,
-        )
 
         # Problem Selection
-        problem = problem_selector.select_problem()
-        time_limit = problem_selector.select_time_limit(problem)
         try:
             graph = await get_graph(
                 wallet=self.wallet,
                 netuid=self.config.netuid,
-                label=problem.label,
-                time_limit=time_limit,
                 validator_version=cliqueai_version,
-                number_of_nodes_min=problem.vertex_range.min,
-                number_of_nodes_max=problem.vertex_range.max,
-                number_of_edges_min=problem.edge_range.min,
-                number_of_edges_max=problem.edge_range.max,
             )
         except Exception as e:
             bt.logging.error(f"Error fetching graph: {e}")
             await asyncio.sleep(30)
             return
 
-        bt.logging.info(f"Selected problem: {problem}, Time limit: {time_limit}")
+        bt.logging.info(
+            f"Received a {graph.label} graph with {graph.number_of_nodes} nodes, "
+            f"Difficulty: {graph.difficulty}, Time limit: {graph.time_limit}"
+        )
 
         try:
             if not graph.uuid or len(graph.uuid) > 64:
                 raise ValueError("invalid challenge uuid")
-            if not (
-                problem.vertex_range.min
-                <= graph.number_of_nodes
-                <= problem.vertex_range.max
-            ):
+            if not 1 <= graph.number_of_nodes <= MAX_GRAPH_NODES:
                 raise ValueError(f"invalid node count: {graph.number_of_nodes}")
             if graph.encoded_matrix:
                 adjacency_matrix = decode_array(graph.encoded_matrix)
@@ -169,7 +156,7 @@ class Validator(BaseValidatorNeuron):
         bt.logging.info(f"Challenge UUID: {graph.uuid}")
 
         # Miner Selection
-        selected_uids = miner_selector.sample_miner_uids(difficulty=problem.difficulty)
+        selected_uids = miner_selector.sample_miner_uids(difficulty=graph.difficulty)
         bt.logging.info(f"Selected UIDs: {selected_uids}")
         axons = [self.metagraph.axons[uid] for uid in selected_uids]
 
@@ -182,7 +169,7 @@ class Validator(BaseValidatorNeuron):
                 sealed=sealed,
                 uuid=graph.uuid,
                 axons=axons,
-                time_limit=time_limit,
+                time_limit=graph.time_limit,
                 commit_timeout=self.config.challenge.commit_timeout,
             )
         responses = [miner.clique for miner in miners]
@@ -193,7 +180,7 @@ class Validator(BaseValidatorNeuron):
         # Score the responses.
         clique_score_calculator = CliqueScoreCalculator(
             adjacency_matrix=adjacency_matrix,
-            difficulty=problem.difficulty,
+            difficulty=graph.difficulty,
             responses=responses,
         )
         (
@@ -228,8 +215,8 @@ class Validator(BaseValidatorNeuron):
                     uuid=graph.uuid,
                     type=MaximumCliqueSealedGraph.__name__,
                     label=graph.label,
-                    time_limit=time_limit,
-                    difficulty=problem.difficulty,
+                    time_limit=graph.time_limit,
+                    difficulty=graph.difficulty,
                     number_of_nodes=graph.number_of_nodes,
                     adjacency_list=(
                         adjacency_list_from_array(adjacency_matrix)

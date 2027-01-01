@@ -1,19 +1,15 @@
 from common.base.wandb_logging.base import SignedRequest
 from pydantic import BaseModel, Field
 
+MAX_TIME_LIMIT = 60.0
+
 
 class GraphPayload(BaseModel):
     timestamp: float
     hotkey: str
     uuid: str
     netuid: int
-    time_limit: float
-    validator_version: str | None = None
-    label: str | None = None
-    number_of_nodes_min: int | None = None
-    number_of_nodes_max: int | None = None
-    number_of_edges_min: int | None = None
-    number_of_edges_max: int | None = None
+    validator_version: str
 
 
 ValidatorGraphRequest = SignedRequest[GraphPayload]
@@ -24,5 +20,6 @@ class LambdaGraph(BaseModel):
     label: str
     number_of_nodes: int
     adjacency_list: list[list[int]] = Field(default_factory=list)
-    # Replaces adjacency_list from validator v0.0.19 on.
     encoded_matrix: str = ""
+    difficulty: float = Field(ge=0.0, le=1.0)
+    time_limit: float = Field(gt=0.0, le=MAX_TIME_LIMIT)
