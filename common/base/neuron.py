@@ -14,6 +14,8 @@ class BaseNeuron(ABC):
     """
 
     neuron_type: str = "BaseNeuron"
+    REGISTRATION_CHECK_ATTEMPTS: int = 3
+    REGISTRATION_CHECK_RETRY_SECONDS: float = 12.0
 
     @classmethod
     def check_config(cls, config: "bt.Config"):
@@ -64,9 +66,7 @@ class BaseNeuron(ABC):
         bt.logging.info("Setting up bittensor objects.")
 
         self.wallet = bt.Wallet(config=self.config)
-        self.subtensor = bt.Subtensor(
-            network=self.config.subtensor.network, config=self.config
-        )
+        self.subtensor = self._connect_subtensor()
         self.metagraph = self.subtensor.metagraph(self.config.netuid)
 
         bt.logging.info(f"Wallet: {self.wallet}")
@@ -81,6 +81,8 @@ class BaseNeuron(ABC):
         bt.logging.info(
             f"Running neuron on subnet: {self.config.netuid} with uid {self.uid} using network: {self.subtensor.chain_endpoint}"
         )
+        self.highest_block = 0
+        self.block_advanced_at = time.monotonic()
         self.last_set_weight = 0
         self.step = 0
         self.init_step = 0
@@ -95,6 +97,8 @@ class BaseNeuron(ABC):
         """
         Wrapper for synchronizing the state of the network for the given miner or validator.
         """
+        self.reconnect_if_chain_stalled()
+
         # Ensure miner or validator hotkey is still registered on the network.
         self.check_registered()
 
@@ -107,17 +111,69 @@ class BaseNeuron(ABC):
         # Always save state.
         self.save_state()
 
+    def _connect_subtensor(self) -> "bt.Subtensor":
+        return bt.Subtensor(network=self.config.subtensor.network, config=self.config)
+
+    def reconnect_if_chain_stalled(self):
+        """
+        Reconnect when the block stops advancing: a stalled RPC node raises no error.
+        """
+        timeout = self.config.neuron.block_stall_timeout
+        if timeout <= 0:
+            return
+
+        block = self.block
+        now = time.monotonic()
+        if block > self.highest_block:
+            self.highest_block = block
+            self.block_advanced_at = now
+            return
+
+        stalled_seconds = now - self.block_advanced_at
+        if stalled_seconds < timeout:
+            return
+
+        bt.logging.warning(
+            f"Block has not advanced past {self.highest_block} for "
+            f"{stalled_seconds:.0f} seconds. Reconnecting to the chain."
+        )
+        try:
+            subtensor = self._connect_subtensor()
+        except Exception as e:
+            bt.logging.error(f"Failed to reconnect to the chain: {e}")
+            return
+
+        stale_subtensor, self.subtensor = self.subtensor, subtensor
+        self.block_advanced_at = now
+        self.__dict__.pop("_cached_block", None)
+        try:
+            stale_subtensor.close()
+        except Exception as e:
+            bt.logging.warning(f"Failed to close the stale chain connection: {e}")
+
     def check_registered(self):
         # --- Check for registration.
-        if not self.subtensor.is_hotkey_registered(
-            netuid=self.config.netuid,
-            hotkey_ss58=self.wallet.hotkey.ss58_address,
-        ):
-            bt.logging.error(
-                f"Wallet: {self.wallet} is not registered on netuid {self.config.netuid}."
-                f" Please register the hotkey using `btcli subnets register` before trying again"
-            )
-            exit()
+        # A single query can wrongly report a registered hotkey as missing.
+        for attempt in range(1, self.REGISTRATION_CHECK_ATTEMPTS + 1):
+            if self.subtensor.is_hotkey_registered(
+                netuid=self.config.netuid,
+                hotkey_ss58=self.wallet.hotkey.ss58_address,
+            ):
+                return
+            if attempt < self.REGISTRATION_CHECK_ATTEMPTS:
+                bt.logging.warning(
+                    f"Hotkey {self.wallet.hotkey.ss58_address} not found on netuid "
+                    f"{self.config.netuid} (attempt {attempt}/"
+                    f"{self.REGISTRATION_CHECK_ATTEMPTS}), retrying in "
+                    f"{self.REGISTRATION_CHECK_RETRY_SECONDS}s."
+                )
+                time.sleep(self.REGISTRATION_CHECK_RETRY_SECONDS)
+
+        bt.logging.error(
+            f"Wallet: {self.wallet} is not registered on netuid {self.config.netuid}."
+            f" Please register the hotkey using `btcli subnets register` before trying again"
+        )
+        exit()
 
     def should_sync_metagraph(self):
         """

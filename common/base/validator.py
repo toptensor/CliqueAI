@@ -143,21 +143,21 @@ class BaseValidatorNeuron(BaseNeuron):
             Exception: For unforeseen errors during the miner's operation, which are logged for diagnosis.
         """
 
-        # Check that validator is registered on the network.
-        self.sync()
-        self.resync_metagraph()  # update snapshot
-
-        # Serve axon to enable external connections.
-        if not self.config.neuron.axon_off:
-            self.serve_axon()
-            self.axon.start()
-        else:
-            bt.logging.warning("axon off, not serving ip to chain.")
-
-        bt.logging.info(f"Validator starting at block: {self.block}")
-
-        # This loop maintains the validator's operations until intentionally stopped.
         try:
+            # Check that validator is registered on the network.
+            self.sync()
+            self.resync_metagraph()  # update snapshot
+
+            # Serve axon to enable external connections.
+            if not self.config.neuron.axon_off:
+                self.serve_axon()
+                self.axon.start()
+            else:
+                bt.logging.warning("axon off, not serving ip to chain.")
+
+            bt.logging.info(f"Validator starting at block: {self.block}")
+
+            # This loop maintains the validator's operations until intentionally stopped.
             while True:
                 bt.logging.info(f"step({self.step}) block({self.block})")
 
@@ -190,6 +190,10 @@ class BaseValidatorNeuron(BaseNeuron):
         except Exception as err:
             bt.logging.error(f"Error during validation: {str(err)}")
             bt.logging.debug(str(print_exception(type(err), err, err.__traceback__)))
+            self.should_exit = True
+
+        # SystemExit would end only this thread.
+        finally:
             self.should_exit = True
 
     def run_in_background_thread(self):
@@ -359,6 +363,17 @@ class BaseValidatorNeuron(BaseNeuron):
         else:
             bt.logging.error("set_weights failed", msg)
 
+    def _rebuild_scores_from_ema(self):
+        correction = 1 - np.power(
+            1 - self.config.neuron.ema_alpha, self.ema_step_count
+        )
+        self.scores = np.divide(
+            self.ema_scores,
+            correction,
+            out=np.zeros_like(self.ema_scores),
+            where=correction != 0,
+        )
+
     def resync_metagraph(self):
         """Resyncs the metagraph and updates the hotkeys and moving averages based on the new metagraph."""
         # Sync the metagraph.
@@ -483,6 +498,11 @@ class BaseValidatorNeuron(BaseNeuron):
             self.ema_scores = ema_scores
             self.hotkeys = hotkeys
             self.ema_step_count = ema_step_count
+            self._rebuild_scores_from_ema()
+
+            # Count steps from before the restart towards the warmup.
+            if np.any(self.scores):
+                self.init_step = 0
 
             bt.logging.info(f"Loaded validator state. step: {self.step}.")
         except FileNotFoundError:

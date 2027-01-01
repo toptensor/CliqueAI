@@ -21,6 +21,7 @@ from CliqueAI.transport.challenge_dispatcher import (
     validate_commit_timeout,
 )
 from common.base import cliqueai_version
+from common.base.utils.process import run_and_exit
 from common.base.validator import BaseValidatorNeuron
 from common.base.wandb_logging.model import WandbRunLogData
 
@@ -262,7 +263,7 @@ class Validator(BaseValidatorNeuron):
         await asyncio.sleep(max(0, self.forward_interval - (end_time - start_time)))
 
 
-if __name__ == "__main__":
+def main():
     with Validator() as validator:
         bt.logging.info("Validator has started running.")
         while True:
@@ -270,3 +271,7 @@ if __name__ == "__main__":
                 bt.logging.info("Validator is exiting.")
                 break
             time.sleep(1)
+
+
+if __name__ == "__main__":
+    run_and_exit(main)

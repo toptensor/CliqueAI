@@ -5,6 +5,12 @@ from typing import Tuple
 
 import numpy as np
 
+SQLITE_TIMEOUT_SECONDS = 30
+
+
+def _connect(db_path: str) -> sqlite3.Connection:
+    return sqlite3.connect(db_path, timeout=SQLITE_TIMEOUT_SECONDS)
+
 
 def _ensure_db_schema(db_path: str):
     """
@@ -14,7 +20,7 @@ def _ensure_db_schema(db_path: str):
     Args:
         db_path (str): The path to the SQLite database file.
     """
-    conn = sqlite3.connect(db_path)
+    conn = _connect(db_path)
     cursor = conn.cursor()
     cursor.execute(
         """
@@ -51,7 +57,7 @@ def save_validator_state(
     db_path = os.path.join(path, "validator_state.db")
     _ensure_db_schema(db_path)
 
-    conn = sqlite3.connect(db_path)
+    conn = _connect(db_path)
     cursor = conn.cursor()
     ema_scores_json = json.dumps(ema_scores.tolist())
     hotkeys_json = json.dumps(hotkeys)
@@ -86,7 +92,7 @@ def load_latest_validator_state(path: str) -> Tuple[int, np.ndarray, list[str]]:
     if not os.path.exists(db_path):
         raise FileNotFoundError(f"Database file not found at {db_path}")
 
-    conn = sqlite3.connect(db_path)
+    conn = _connect(db_path)
     cursor = conn.cursor()
     cursor.execute(
         "SELECT step, scores, hotkeys, ema_step_count FROM validator_state ORDER BY timestamp DESC LIMIT 1"
@@ -160,7 +166,7 @@ def get_all_validator_state(
     if not os.path.exists(db_path):
         raise FileNotFoundError(f"Database file not found at {db_path}")
 
-    conn = sqlite3.connect(db_path)
+    conn = _connect(db_path)
     cursor = conn.cursor()
     if num is None:
         cursor.execute(
