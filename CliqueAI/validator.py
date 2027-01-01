@@ -1,28 +1,36 @@
 import asyncio
-import copy
 import random
 import time
 import traceback
-from collections import defaultdict
 
 import aiohttp
 import bittensor as bt
 from CliqueAI.chain.snapshot import Snapshot
 from CliqueAI.commit_reveal import seal
 from CliqueAI.graph.client import get_graph
-from CliqueAI.graph.codec import GraphCodec
-from CliqueAI.protocol import MaximumCliqueSealedGraph
+from CliqueAI.graph.matrix import (
+    adjacency_list_from_array,
+    array_from_adjacency_list,
+    decode_array,
+    encode_array,
+    relabel,
+)
+from CliqueAI.protocol import MAX_GRAPH_NODES, MaximumCliqueSealedGraph
 from CliqueAI.scoring.clique_scoring import CliqueScoreCalculator
 from CliqueAI.selection.miner_selector import MinerSelector
-from CliqueAI.selection.problem_selector import ProblemSelector
 from CliqueAI.transport.axon_requester import AxonRequester
 from CliqueAI.transport.challenge_dispatcher import (
     dispatch_challenge,
     validate_commit_timeout,
 )
 from common.base import cliqueai_version
+from common.base.utils.process import run_and_exit
 from common.base.validator import BaseValidatorNeuron
 from common.base.wandb_logging.model import WandbRunLogData
+
+# W&B drops log entries above about 10 MB.
+MAX_LOGGED_ADJACENCY_LIST_NODES = 1_000
+MAX_LOGGED_SEALED_CHARS = 4_000_000
 
 
 class Validator(BaseValidatorNeuron):
@@ -100,71 +108,44 @@ class Validator(BaseValidatorNeuron):
             current_block=self.block,
             snapshot=self.snapshot,
         )
-        problem_selector = ProblemSelector(
-            miner_selector=miner_selector,
-        )
-        graph_codec = GraphCodec()
 
         # Problem Selection
-        problem = problem_selector.select_problem()
-        time_limit = problem_selector.select_time_limit(problem)
         try:
             graph = await get_graph(
                 wallet=self.wallet,
                 netuid=self.config.netuid,
-                label=problem.label,
-                time_limit=time_limit,
-                number_of_nodes_min=problem.vertex_range.min,
-                number_of_nodes_max=problem.vertex_range.max,
-                number_of_edges_min=problem.edge_range.min,
-                number_of_edges_max=problem.edge_range.max,
+                validator_version=cliqueai_version,
             )
         except Exception as e:
             bt.logging.error(f"Error fetching graph: {e}")
             await asyncio.sleep(30)
             return
-        bt.logging.info(f"Selected problem: {problem}, Time limit: {time_limit}")
+
+        bt.logging.info(
+            f"Received a {graph.label} graph with {graph.number_of_nodes} nodes, "
+            f"Difficulty: {graph.difficulty}, Time limit: {graph.time_limit}"
+        )
 
         try:
             if not graph.uuid or len(graph.uuid) > 64:
                 raise ValueError("invalid challenge uuid")
-            if not (
-                problem.vertex_range.min
-                <= graph.number_of_nodes
-                <= problem.vertex_range.max
-            ):
+            if not 1 <= graph.number_of_nodes <= MAX_GRAPH_NODES:
                 raise ValueError(f"invalid node count: {graph.number_of_nodes}")
-            if len(graph.adjacency_list) != graph.number_of_nodes:
-                raise ValueError("adjacency list length does not match node count")
-            if any(
-                type(neighbor) is not int
-                or neighbor < 0
-                or neighbor >= graph.number_of_nodes
-                or neighbor == node
-                for node, neighbors in enumerate(graph.adjacency_list)
-                for neighbor in neighbors
-            ):
-                raise ValueError("adjacency list contains an invalid neighbor")
+            if graph.encoded_matrix:
+                adjacency_matrix = decode_array(graph.encoded_matrix)
+            else:
+                adjacency_matrix = array_from_adjacency_list(graph.adjacency_list)
+            if len(adjacency_matrix) != graph.number_of_nodes:
+                raise ValueError("graph size does not match node count")
 
             # Shuffle the graph
-            old_vertices = list(range(graph.number_of_nodes))
-            new_vertices = copy.deepcopy(old_vertices)
+            new_vertices = list(range(graph.number_of_nodes))
             random.shuffle(new_vertices)
-            vertex_map = dict(zip(old_vertices, new_vertices))
-            bt.logging.debug(f"Vertex mapping (old -> new): {vertex_map}")
-
-            new_adjacency_list = [[] for _ in range(graph.number_of_nodes)]
-            for u in range(graph.number_of_nodes):
-                new_u = vertex_map[u]
-                mapped_neighbors = [vertex_map[v] for v in graph.adjacency_list[u]]
-                new_adjacency_list[new_u] = sorted(mapped_neighbors)
-            graph.adjacency_list = new_adjacency_list
+            bt.logging.debug(f"New vertex of each old vertex: {new_vertices}")
+            adjacency_matrix = relabel(adjacency_matrix, new_vertices)
 
             # Encode the graph
-            adj_matrix = graph_codec.list_to_matrix(
-                graph.adjacency_list, graph.number_of_nodes
-            )
-            encoded_matrix = graph_codec.encode_matrix(adj_matrix)
+            encoded_matrix = encode_array(adjacency_matrix)
         except (KeyError, TypeError, ValueError) as error:
             bt.logging.error(f"Invalid graph challenge: {error}")
             await asyncio.sleep(30)
@@ -175,7 +156,7 @@ class Validator(BaseValidatorNeuron):
         bt.logging.info(f"Challenge UUID: {graph.uuid}")
 
         # Miner Selection
-        selected_uids = miner_selector.sample_miner_uids(difficulty=problem.difficulty)
+        selected_uids = miner_selector.sample_miner_uids(difficulty=graph.difficulty)
         bt.logging.info(f"Selected UIDs: {selected_uids}")
         axons = [self.metagraph.axons[uid] for uid in selected_uids]
 
@@ -188,7 +169,7 @@ class Validator(BaseValidatorNeuron):
                 sealed=sealed,
                 uuid=graph.uuid,
                 axons=axons,
-                time_limit=time_limit,
+                time_limit=graph.time_limit,
                 commit_timeout=self.config.challenge.commit_timeout,
             )
         responses = [miner.clique for miner in miners]
@@ -198,8 +179,8 @@ class Validator(BaseValidatorNeuron):
 
         # Score the responses.
         clique_score_calculator = CliqueScoreCalculator(
-            graph=graph,
-            difficulty=problem.difficulty,
+            adjacency_matrix=adjacency_matrix,
+            difficulty=graph.difficulty,
             responses=responses,
         )
         (
@@ -234,13 +215,21 @@ class Validator(BaseValidatorNeuron):
                     uuid=graph.uuid,
                     type=MaximumCliqueSealedGraph.__name__,
                     label=graph.label,
-                    time_limit=time_limit,
-                    difficulty=problem.difficulty,
+                    time_limit=graph.time_limit,
+                    difficulty=graph.difficulty,
                     number_of_nodes=graph.number_of_nodes,
-                    adjacency_list=graph.adjacency_list,
+                    adjacency_list=(
+                        adjacency_list_from_array(adjacency_matrix)
+                        if graph.number_of_nodes <= MAX_LOGGED_ADJACENCY_LIST_NODES
+                        else []
+                    ),
                     encoded_matrix=encoded_matrix,
                     challenge_digest=sealed.digest,
-                    challenge_sealed_matrix=sealed.payload,
+                    challenge_sealed_matrix=(
+                        sealed.payload
+                        if len(sealed.payload) <= MAX_LOGGED_SEALED_CHARS
+                        else ""
+                    ),
                     challenge_key=sealed.key,
                     miner_uids=selected_uids,
                     miner_hotkeys=selected_miner_hotkeys,
@@ -262,7 +251,7 @@ class Validator(BaseValidatorNeuron):
         await asyncio.sleep(max(0, self.forward_interval - (end_time - start_time)))
 
 
-if __name__ == "__main__":
+def main():
     with Validator() as validator:
         bt.logging.info("Validator has started running.")
         while True:
@@ -270,3 +259,7 @@ if __name__ == "__main__":
                 bt.logging.info("Validator is exiting.")
                 break
             time.sleep(1)
+
+
+if __name__ == "__main__":
+    run_and_exit(main)

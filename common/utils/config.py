@@ -78,6 +78,13 @@ def add_args(cls, parser):
     )
 
     parser.add_argument(
+        "--neuron.block_stall_timeout",
+        type=float,
+        help="Seconds without a new block before reconnecting to the chain. Set to 0 to disable.",
+        default=300.0,
+    )
+
+    parser.add_argument(
         "--neuron.events_retention_size",
         type=int,
         help="Events log size, in bytes, before it rotates.",

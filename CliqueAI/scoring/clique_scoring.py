@@ -2,24 +2,31 @@ from collections import Counter
 from typing import List
 
 import numpy as np
-from CliqueAI.graph.model import LambdaGraph
 
 
 class CliqueScoreCalculator:
     def __init__(
-        self, graph: LambdaGraph, difficulty: float, responses: List[List[int]]
+        self,
+        adjacency_matrix: np.ndarray,
+        difficulty: float,
+        responses: List[List[int]],
     ):
         """
         Initializes the scoring calculator.
 
         Args:
-        - graph (LambdaGraph): The graph to validate against.
+        - adjacency_matrix (np.ndarray): The symmetric 0/1 matrix of the graph to
+          validate against, with a zero diagonal.
         - difficulty (float): The difficulty level for scoring.
         - responses (List[List[int]]): List of node sets returned by miners.
         """
-        self.graph = graph
+        self.adjacency_matrix = adjacency_matrix
+        self.number_of_nodes = len(adjacency_matrix)
         self.difficulty = difficulty
         self.responses = responses
+        self.valid = np.array(
+            [1 if self.is_valid_maximum_clique(r) else 0 for r in responses]
+        )
 
     def is_valid_maximum_clique(self, nodes: List[int]) -> bool:
         """
@@ -33,35 +40,22 @@ class CliqueScoreCalculator:
         # 1. Check for duplicates or out-of-range nodes
         if len(node_set) != len(nodes):
             return False
-        if not node_set.issubset(range(self.graph.number_of_nodes)):
+        if not node_set.issubset(range(self.number_of_nodes)):
             return False
 
         # 2. Check if all pairs of nodes are connected (i.e., form a clique)
-        for i in range(len(nodes)):
-            for j in range(i + 1, len(nodes)):
-                if nodes[j] not in self.graph.adjacency_list[nodes[i]]:
-                    return False
+        rows = self.adjacency_matrix[nodes]
+        if np.count_nonzero(rows[:, nodes]) != len(nodes) * (len(nodes) - 1):
+            return False
 
         # 3. Check if any other node can be added to form a larger clique
-        all_nodes = set(range(self.graph.number_of_nodes))
-        remaining_nodes = all_nodes - node_set
-        for candidate in remaining_nodes:
-            # Candidate must be connected to all nodes in the current clique
-            if node_set.issubset(self.graph.adjacency_list[candidate]):
-                return False  # Clique can be extended, so it's not maximum
-
-        return True
+        return not rows.all(axis=0).any()
 
     def optimality(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """
         Calculate the optimality scores for each response.
         """
-        val = np.array(
-            [
-                1 if self.is_valid_maximum_clique(response) else 0
-                for response in self.responses
-            ]
-        )
+        val = self.valid
         size = np.array([len(response) for response in self.responses]) * val
         zeros = np.zeros(len(self.responses))
         if len(size) == 0:
@@ -89,12 +83,7 @@ class CliqueScoreCalculator:
         """
         Calculate the diversity scores for each response.
         """
-        val = np.array(
-            [
-                1 if self.is_valid_maximum_clique(response) else 0
-                for response in self.responses
-            ]
-        )
+        val = self.valid
 
         canonical_responses = [tuple(sorted(r)) for r in self.responses]
         counts = Counter(canonical_responses)

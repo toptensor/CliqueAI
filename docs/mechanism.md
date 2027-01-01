@@ -4,7 +4,7 @@
 A problem distribution includes 5 steps:
 
 1.  **Problem Selection**
-    The validator selects a problem from the database.
+    Lambda selects a problem from the database for the validator.
 
 2.  **Miner Selection**
     The validator selects miners to receive the problem.
@@ -33,7 +33,7 @@ Problems are classified according to the following attributes:
 -   **Label**
     -   General: general graph without guaranteed features.
 -   **Limit**
-    -   Time: Time constraints. Currently, the time limit is sampled from ${6s, 7.5s, 10s, 15s, 30s}$.
+    -   Time: Time constraints, set for each challenge.
 
 ## Difficulty Level
 
@@ -43,26 +43,11 @@ We evaluate difficulty level, $d(p)$, of each problem on a scale from 0 to great
 
 We continuously refine this formula based on miner performance and internal experiments to make it more accurate.
 
-### Latest
-
-Currently, we have 3 types of problems:
-
--   Medium (difficulty=0.2): general graph with $290≤|V|≤300$
--   Hard (difficulty=0.4): general graph with $490≤|V|≤500$
--   Very Hard (difficulty=1): general graph with $690≤|V|≤700$
-
 ## Selection Process
 
-The validator determines the problem type, then selects one problem of that type.
+The validator requests a problem from lambda. Lambda selects a random problem from our database and returns it with its difficulty and time limit. The validator cannot choose which problem it receives.
 
-### Type Selection
-
-For a set of problem types \(T\), each type is selected with equal probability:
-$${A(t)=\frac{1}{|T|},\quad \forall\, t\in T}$$
-
-### Problem Selection
-
-The validator retrieves a random problem of type $t$ from our database. **Each problem is retrieved at most once**, meaning each problem appears at most once even across different validators.
+**Each problem is retrieved at most once**, meaning each problem appears at most once even across different validators.
 
 # Miner Selection
 

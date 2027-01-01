@@ -8,7 +8,8 @@ from typing import Any, Callable
 
 import bittensor as bt
 from CliqueAI.commit_reveal.sealer import SealError, unseal
-from CliqueAI.graph.codec import DEFAULT_BASE92_ALPHABET, GraphCodec
+from CliqueAI.graph.codec import DEFAULT_BASE92_ALPHABET
+from CliqueAI.graph.matrix import adjacency_list_from_array, decode_array
 from CliqueAI.protocol import (
     MAX_SEALED_CHARS,
     MaximumCliqueSealedGraph,
@@ -56,7 +57,6 @@ class CommitRevealResponder:
             raise ValueError("pending_ttl must be positive and finite")
 
         self.solve = solve
-        self.codec = GraphCodec()
         self.max_sealed_chars = max_sealed_chars
         self.max_pending = max_pending
         self.max_pending_per_hotkey = max_pending_per_hotkey
@@ -179,9 +179,7 @@ class CommitRevealResponder:
                 key=key,
                 digest=challenge.digest,
             )
-            adjacency_list = self.codec.matrix_to_list(
-                self.codec.decode_matrix(encoded_matrix)
-            )
+            adjacency_list = adjacency_list_from_array(decode_array(encoded_matrix))
         except (SealError, ValueError) as error:
             bt.logging.error(f"Reveal {synapse.uuid}: unseal failed: {error}")
             return synapse
